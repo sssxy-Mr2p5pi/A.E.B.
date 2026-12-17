@@ -1,4 +1,9 @@
 {
+  "jetmax_request_timeout_sec": {
+    "type": "int",
+    "description": "JetMax 远端请求等待秒数（1–30）。超时后查询原请求，禁止自动重发动作。",
+    "default": 5
+  },
   "upper_enabled": {
     "description": "启用上位控制入口",
     "type": "bool",

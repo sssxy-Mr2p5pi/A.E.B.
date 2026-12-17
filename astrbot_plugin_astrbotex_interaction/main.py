@@ -8,6 +8,7 @@ import json
 import uuid
 import os
 import re
+import sqlite3
 import tempfile
 import time
 from collections import defaultdict, deque
@@ -43,7 +44,7 @@ from .output_router import PublicOutputRouter
 from .task_coordinator import TaskCoordinator
 from .task_models import TaskAuthority, TaskError
 from .task_store import TaskStore
-from .jetmax_client import JetMaxClient, RequestJournal
+from .jetmax_client import JetMaxClient, JetMaxError, RequestJournal, operator_command
 from .ros_lifecycle import Ros2StatusServer, DEFAULT_SOCKET_PATH
 from .zmq_transport import (
     ZmqReply,
@@ -1208,7 +1209,8 @@ class AstrBotEXInteractionPlugin(star.Star):
             data_dir = star.StarTools.get_data_dir("astrbot_plugin_astrbotex_interaction")
             self._jetmax_journal = RequestJournal(data_dir / "jetmax_requests.sqlite3")
             self.jetmax_client = JetMaxClient(control, peer_id=peer, robot_id=robot,
-                route_ref=route, journal=self._jetmax_journal, enabled=True)
+                route_ref=route, journal=self._jetmax_journal, enabled=True,
+                request_timeout_sec=config.get("jetmax_request_timeout_sec", 5))
             await self.jetmax_client.start()
             self.jetmax_error = None
         except Exception as exc:
@@ -2273,6 +2275,25 @@ class AstrBotEXInteractionPlugin(star.Star):
     async def ex_task_cancel(self, event: AstrMessageEvent) -> None:
         parts = event.get_message_str().strip().split(maxsplit=1)
         await self._task_command(event, "cancel", parts[1] if len(parts) == 2 else "")
+
+    @filter.permission_type(filter.PermissionType.ADMIN)
+    @filter.command("jetmax")
+    async def jetmax_command(self, event: AstrMessageEvent) -> None:
+        """Explicit, single-step JetMax control for authenticated AstrBot administrators."""
+        if not event.is_admin():
+            return
+        event.stop_event()
+        parts = event.get_message_str().strip().split(maxsplit=1)
+        try:
+            result = await operator_command(self.jetmax_client, parts[1] if len(parts) == 2 else "",
+                platform=event.get_platform_id(), conversation=event.unified_msg_origin,
+                sender=event.get_sender_id(), message_id=getattr(event.message_obj, "message_id", None))
+        except JetMaxError as exc:
+            result = f"JetMax 请求未确认（{exc.code}）。请核对 EX 执行记录。"
+        except (RuntimeError, OSError, sqlite3.Error):
+            result = "JetMax 通道或本地记录不可用。请核对 EX 执行记录，避免重复提交。"
+        event.set_result(MessageEventResult().message(result))
+        event.stop_event()
 
     @filter.permission_type(filter.PermissionType.ADMIN)
     @filter.command("ex_status")

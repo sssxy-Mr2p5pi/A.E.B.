@@ -173,3 +173,63 @@ async def test_authoritative_stale_assessment_and_foreign_help_rejections_surviv
     {'execution_ref':'e','refresh_observation':1}, {'execution_ref':'../../x'}, {'execution_ref':'e','extra':float('nan')}])
 def test_strict_input_budget_and_types(body):
     with pytest.raises(JetMaxError): validate_request('jetmax.execution.submit' if 'steps' in body else 'jetmax.execution.get',body)
+
+
+@pytest.mark.asyncio
+async def test_v2_catalog_single_step_and_lost_receipt():
+    f = FakeControl()
+    old = f.request
+    async def request(method, body, **options):
+        assert options["timeout_sec"] == 5
+        if method.startswith("jetmax."):
+            assert body["schema_version"] == 2
+        response = await old(method, body, **options)
+        if method == "jetmax.catalog.get":
+            response.payload.update(schema_version=2)
+            response.payload["data"].update(schema_version=2, capability="jetmax.control.v2")
+        return response
+    f.request = request
+    c = client(f)
+    try:
+        await c.refresh()
+        assert c.version == 2
+        with pytest.raises(JetMaxError, match="single_step_required"):
+            await c.submit([{"text":"a"},{"text":"b"}],"cat-1","prompt-1",caller_ref="chat-1")
+        f.fail = True
+        assert (await submit(c))["state"] == "delivery_unknown"
+        assert (await submit(c))["query_only"]
+        assert len([m for m, _ in f.calls if m == "jetmax.execution.submit"]) == 1
+    finally:
+        await c.close()
+        c.journal.close()
+
+
+def test_v2_observation_and_assessment_identities():
+    validate_request("jetmax.execution.assess", dict(execution_ref="e", step_ref="s",
+        terminal_event_id="ev", verdict="unknown", reason="test", evidence_refs=[]), 2)
+    validate_request("jetmax.execution.get", dict(execution_ref="e", search_step_ref="s"), 2)
+    with pytest.raises(JetMaxError, match="conflicting_observation"):
+        validate_request("jetmax.execution.get", dict(execution_ref="e", feedback_step_ref="s",search_step_ref="s"), 2)
+    with pytest.raises(JetMaxError, match="invalid_asset"):
+        validate_request("jetmax.execution.get", dict(execution_ref="e", asset_request={
+            "bundle_id":"old","asset_sha256":"a"*64,"offset":0,"max_bytes":1}), 2)
+
+
+@pytest.mark.asyncio
+async def test_explicit_operator_command_identity_and_replay():
+    from astrbot_plugin_astrbotex_interaction.jetmax_client import operator_command
+    c = client()
+    scope = dict(platform="chat", conversation="room", sender="owner")
+    try:
+        assert "缺少唯一编号" in await operator_command(c, "submit test", message_id=None, **scope)
+        assert not c.control.calls
+        for _ in range(2):
+            msg = await operator_command(c, "submit test", message_id="id", **scope)
+            assert "execution-1" in msg
+        assert sum(m.endswith(".submit") for m, _ in c.control.calls) == 1
+        assert "waiting_assessment" in await operator_command(c, "get execution-1", message_id="q", **scope)
+        await operator_command(c, "cancel execution-1", message_id="cancel", **scope)
+        assert len({b["caller_ref"] for m, b in c.control.calls if m.startswith("jetmax.execution.")}) == 1
+    finally:
+        await c.close()
+        c.journal.close()

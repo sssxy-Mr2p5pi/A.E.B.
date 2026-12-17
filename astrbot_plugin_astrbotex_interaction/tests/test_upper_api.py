@@ -855,7 +855,7 @@ class SchemaTests(unittest.TestCase):
         path = Path(upper_api.__file__).with_name("_conf_schema.json")
         schema = json.loads(path.read_text(encoding="utf-8"))
         jetmax_fields = {"jetmax_enabled", "jetmax_control_port", "jetmax_peer_id",
-                         "jetmax_robot_id", "jetmax_route_ref"}
+                         "jetmax_robot_id", "jetmax_route_ref", "jetmax_request_timeout_sec"}
         self.assertEqual(set(schema), set(upper_api.SETTING_FIELDS) | jetmax_fields | {"routing_api_key"})
         for name, entry in schema.items():
             self.assertIn(entry.get("type"), ("bool", "string", "text", "int", "float"), name)
